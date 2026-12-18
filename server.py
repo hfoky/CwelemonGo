@@ -227,6 +227,10 @@ def get_posts():
         img = p.get("imagePath", "")
         if img.startswith("/images/"):
             p["imagePath"] = f"{base_url}{img}"
+        elif img.startswith("http://") or img.startswith("https://"):
+            pass
+        elif img.startswith("/"):
+            p["imagePath"] = f"{base_url}{img}"
         formatted_posts.append(p)
 
     return jsonify(formatted_posts)
@@ -441,6 +445,15 @@ def join_battle():
     battle["log"].append(f"⚔️ Trener @{username} dołączył do bitwy znajomego!")
     return jsonify({"status": "success", "battle": battle})
 
+@app.route('/api/arena/cancel', methods=['POST'])
+def cancel_battle():
+    data = request.json or {}
+    battle_id = data.get("battle_id")
+    if battle_id in ACTIVE_BATTLES:
+        del ACTIVE_BATTLES[battle_id]
+        return jsonify({"status": "success", "message": "Anulowano bitwę"})
+    return jsonify({"error": "Nie znaleziono bitwy"}), 404
+
 @app.route('/api/arena/action', methods=['POST'])
 def arena_action():
     data = request.json or {}
@@ -454,9 +467,6 @@ def arena_action():
 
     if battle["status"] != "in_progress":
         return jsonify({"error": "Bitwa nie jest aktywna", "battle": battle})
-
-    if battle["turn"] != player:
-        return jsonify({"error": "Error", "battle": battle}), 400
 
     is_p1 = (player == battle["p1_name"])
     attacker_poke = battle["p1_pokemon"] if is_p1 else battle["p2_pokemon"]
