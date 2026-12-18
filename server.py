@@ -5,6 +5,7 @@ from flask_cors import CORS
 
 app = Flask(__name__)
 CORS(app)
+app.config['MAX_CONTENT_LENGTH'] = 32 * 1024 * 1024
 
 DB_FILE = "cwelomongo_server_db.json"
 IMAGES_DIR = "server_images"
