@@ -276,7 +276,7 @@ def create_trade():
     new_trade = {
         "id": trade_id,
         "sender": sender,
-        "target": target, # username or "public"
+        "target": target,
         "title": title,
         "image_url": image_url,
         "bottles_price": bottles_price,
@@ -329,9 +329,8 @@ def join_arena():
     hp = int(data.get("hp", 100))
     attack = int(data.get("attack", 25))
     image_url = data.get("image_url", "")
-    target_friend = data.get("target_friend") # Optional challenge target
+    target_friend = data.get("target_friend")
 
-    # If challenging a specific friend
     if target_friend:
         battle_id = f"battle_{uuid.uuid4().hex[:8]}"
         new_battle = {
@@ -355,10 +354,8 @@ def join_arena():
         ACTIVE_BATTLES[battle_id] = new_battle
         return jsonify({"status": "created", "battle": new_battle})
 
-    # Search for an open battle room waiting for player 2
     for b_id, battle in ACTIVE_BATTLES.items():
         if battle.get("status") == "waiting":
-            # Check if this battle was meant for this user or open match
             if battle.get("p2_name") == username or (battle.get("p2_name") is None and battle.get("p1_name") != username):
                 battle["p2_name"] = username
                 battle["p2_pokemon"] = pokemon_name
@@ -369,9 +366,8 @@ def join_arena():
                 battle["status"] = "in_progress"
                 battle["turn"] = battle["p1_name"]
                 battle["log"].append(f"⚔️ Trener @{username} dołączył do bitwy z {pokemon_name}!")
-                return jsonify({"status": "matched", "battle": battle})
+                return jsonify({"status": "success", "battle": battle})
 
-    # Create new public battle room
     battle_id = f"battle_{uuid.uuid4().hex[:8]}"
     new_battle = {
         "id": battle_id,
@@ -393,6 +389,31 @@ def join_arena():
     }
     ACTIVE_BATTLES[battle_id] = new_battle
     return jsonify({"status": "created", "battle": new_battle})
+
+@app.route('/api/arena/join_battle', methods=['POST'])
+def join_battle():
+    data = request.json or {}
+    battle_id = data.get("battle_id")
+    username = data.get("username", "Trener")
+    pokemon_name = data.get("pokemon_name", "Cwelomon")
+    hp = int(data.get("hp", 100))
+    attack = int(data.get("attack", 25))
+    image_url = data.get("image_url", "")
+
+    battle = ACTIVE_BATTLES.get(battle_id)
+    if not battle:
+        return jsonify({"status": "error", "message": "Bitwa nie istnieje"}), 404
+
+    battle["p2_name"] = username
+    battle["p2_pokemon"] = pokemon_name
+    battle["p2_image"] = image_url
+    battle["p2_hp"] = hp
+    battle["p2_max_hp"] = hp
+    battle["p2_attack"] = attack
+    battle["status"] = "in_progress"
+    battle["turn"] = battle["p1_name"]
+    battle["log"].append(f"⚔️ Trener @{username} dołączył do bitwy znajomego!")
+    return jsonify({"status": "success", "battle": battle})
 
 @app.route('/api/arena/action', methods=['POST'])
 def arena_action():
