@@ -27,7 +27,6 @@ def load_db():
             with open(DB_FILE, 'r', encoding='utf-8') as f:
                 data = json.load(f)
                 if isinstance(data.get("users"), list):
-                    # convert list of user dicts or strings
                     users_list = data["users"]
                     users_dict = {}
                     for u in users_list:
@@ -74,8 +73,7 @@ def save_base64_image(base64_str):
 def health():
     db = load_db()
     current_time = time.time()
-    # Active in last 60 seconds
-    active_now = [user for user, last_seen in ONLINE_USERS.items() if current_time - last_seen < 60]
+    active_now = [user for user, last_seen in ONLINE_USERS.items() if current_time - last_seen < 45]
     return jsonify({
         "status": "online",
         "users_count": len(db.get("users", {})),
@@ -123,7 +121,6 @@ def login():
     user_record = users.get(username)
 
     if not user_record:
-        # Auto-register if user doesn't exist yet
         users[username] = {
             "username": username,
             "password": password,
@@ -147,12 +144,14 @@ def heartbeat():
     username = (data.get("username") or "").strip()
     if username:
         ONLINE_USERS[username] = time.time()
-    return jsonify({"status": "ok", "online_count": len(ONLINE_USERS)})
+    current_time = time.time()
+    active_users = [u for u, last_seen in ONLINE_USERS.items() if current_time - last_seen < 45]
+    return jsonify({"status": "ok", "online_count": len(active_users), "online_users": active_users})
 
 @app.route('/api/online_users', methods=['GET'])
 def get_online_users():
     current_time = time.time()
-    active_users = [user for user, last_seen in ONLINE_USERS.items() if current_time - last_seen < 90]
+    active_users = [user for user, last_seen in ONLINE_USERS.items() if current_time - last_seen < 45]
     return jsonify(active_users)
 
 # --- IMAGE UPLOAD & SERVING ---
@@ -162,6 +161,7 @@ def serve_image(filename):
 
 @app.route('/api/upload', methods=['POST'])
 def upload_file():
+    base_url = get_base_url()
     if 'file' in request.files:
         file = request.files['file']
         if file.filename != '':
@@ -169,13 +169,13 @@ def upload_file():
             filename = f"{uuid.uuid4().hex}{ext}"
             filepath = os.path.join(IMAGES_DIR, filename)
             file.save(filepath)
-            return jsonify({"status": "success", "url": f"/images/{filename}"})
+            return jsonify({"status": "success", "url": f"{base_url}/images/{filename}"})
 
     data = request.json or {}
     if "image_data" in data:
         url = save_base64_image(data["image_data"])
         if url:
-            return jsonify({"status": "success", "url": url})
+            return jsonify({"status": "success", "url": f"{base_url}{url}"})
 
     return jsonify({"error": "Brak pliku"}), 400
 
@@ -186,7 +186,6 @@ def get_posts():
     posts = db.get("posts", [])
     base_url = get_base_url()
 
-    # Format relative image paths to absolute URLs if needed
     formatted_posts = []
     for post in posts:
         p = dict(post)
@@ -205,16 +204,15 @@ def add_post():
         posts = db.get("posts", [])
         author = data.get("author", "Trener")
 
-        # Save base64 image if present
         img_path = data.get("imagePath", "")
         if img_path.startswith("data:image"):
             saved_url = save_base64_image(img_path)
             if saved_url:
-                data["imagePath"] = saved_url
+                base_url = get_base_url()
+                data["imagePath"] = f"{base_url}{saved_url}"
 
         posts.insert(0, data)
 
-        # Update users list
         users = db.get("users", {})
         if author not in users:
             users[author] = {"username": author, "password": "", "created_at": time.time()}
@@ -261,12 +259,14 @@ def join_arena():
     pokemon_name = data.get("pokemon_name", "Cwelomon")
     hp = int(data.get("hp", 100))
     attack = int(data.get("attack", 25))
+    image_url = data.get("image_url", "")
 
     # Search for an open battle room waiting for player 2
     for b_id, battle in ACTIVE_BATTLES.items():
         if battle.get("status") == "waiting" and battle.get("p1_name") != username:
             battle["p2_name"] = username
             battle["p2_pokemon"] = pokemon_name
+            battle["p2_image"] = image_url
             battle["p2_hp"] = hp
             battle["p2_max_hp"] = hp
             battle["p2_attack"] = attack
@@ -282,11 +282,13 @@ def join_arena():
         "status": "waiting",
         "p1_name": username,
         "p1_pokemon": pokemon_name,
+        "p1_image": image_url,
         "p1_hp": hp,
         "p1_max_hp": hp,
         "p1_attack": attack,
         "p2_name": None,
         "p2_pokemon": None,
+        "p2_image": None,
         "p2_hp": 0,
         "p2_max_hp": 0,
         "p2_attack": 0,
@@ -301,7 +303,7 @@ def arena_action():
     data = request.json or {}
     battle_id = data.get("battle_id")
     player = data.get("player")
-    action_type = data.get("action") # "attack", "special", "heal"
+    action_type = data.get("action")
 
     battle = ACTIVE_BATTLES.get(battle_id)
     if not battle:
@@ -353,7 +355,6 @@ def arena_action():
         battle["winner"] = battle["p1_name"]
         battle["log"].append(f"🏆 Trener {battle['p1_name']} wygrywa bitwę!")
     else:
-        # Switch turn
         battle["turn"] = defender_name
 
     return jsonify({"status": "success", "battle": battle})
