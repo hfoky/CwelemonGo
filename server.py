@@ -1,6 +1,9 @@
 import os
 import json
-from flask import Flask, jsonify, request
+import time
+import uuid
+import base64
+from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 
 app = Flask(__name__)
@@ -13,14 +16,32 @@ IMAGES_DIR = "server_images"
 if not os.path.exists(IMAGES_DIR):
     os.makedirs(IMAGES_DIR)
 
+# Online status tracking: {username: last_active_timestamp}
+ONLINE_USERS = {}
+# Active battles: {battle_id: battle_dict}
+ACTIVE_BATTLES = {}
+
 def load_db():
     if os.path.exists(DB_FILE):
         try:
             with open(DB_FILE, 'r', encoding='utf-8') as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {"posts": [], "users": [], "trades": []}
+                data = json.load(f)
+                if isinstance(data.get("users"), list):
+                    # convert list of user dicts or strings
+                    users_list = data["users"]
+                    users_dict = {}
+                    for u in users_list:
+                        if isinstance(u, dict) and "username" in u:
+                            users_dict[u["username"]] = u
+                        elif isinstance(u, str):
+                            users_dict[u] = {"username": u, "password": ""}
+                    data["users"] = users_dict
+                elif not isinstance(data.get("users"), dict):
+                    data["users"] = {}
+                return data
+        except Exception as e:
+            print(f"Error loading DB: {e}")
+    return {"posts": [], "users": {}, "trades": []}
 
 def save_db(data):
     try:
@@ -29,20 +50,152 @@ def save_db(data):
     except Exception as e:
         print(f"Error saving DB: {e}")
 
+def get_base_url():
+    host = request.host
+    scheme = request.scheme
+    return f"{scheme}://{host}"
+
+def save_base64_image(base64_str):
+    try:
+        if "," in base64_str:
+            base64_str = base64_str.split(",", 1)[1]
+        img_bytes = base64.b64decode(base64_str)
+        filename = f"{uuid.uuid4().hex}.jpg"
+        filepath = os.path.join(IMAGES_DIR, filename)
+        with open(filepath, "wb") as f:
+            f.write(img_bytes)
+        return f"/images/{filename}"
+    except Exception as e:
+        print(f"Error saving base64 image: {e}")
+        return None
+
 @app.route('/', methods=['GET'])
 @app.route('/api/health', methods=['GET'])
 def health():
     db = load_db()
+    current_time = time.time()
+    # Active in last 60 seconds
+    active_now = [user for user, last_seen in ONLINE_USERS.items() if current_time - last_seen < 60]
     return jsonify({
         "status": "online",
-        "users_count": len(db.get("users", [])),
+        "users_count": len(db.get("users", {})),
+        "online_users_count": len(active_now),
+        "online_users": active_now,
         "posts_count": len(db.get("posts", []))
     })
 
+# --- USER AUTHENTICATION ---
+@app.route('/api/register', methods=['POST'])
+def register():
+    db = load_db()
+    data = request.json or {}
+    username = (data.get("username") or "").strip()
+    password = (data.get("password") or "").strip()
+
+    if not username or not password:
+        return jsonify({"status": "error", "message": "Nick i hasło są wymagane"}), 400
+
+    users = db.get("users", {})
+    if username in users:
+        return jsonify({"status": "error", "message": "Użytkownik o tym nicku już istnieje!"}), 400
+
+    users[username] = {
+        "username": username,
+        "password": password,
+        "created_at": time.time()
+    }
+    db["users"] = users
+    save_db(db)
+    ONLINE_USERS[username] = time.time()
+    return jsonify({"status": "success", "message": "Konto zostało utworzone!", "username": username})
+
+@app.route('/api/login', methods=['POST'])
+def login():
+    db = load_db()
+    data = request.json or {}
+    username = (data.get("username") or "").strip()
+    password = (data.get("password") or "").strip()
+
+    if not username or not password:
+        return jsonify({"status": "error", "message": "Wpisz nick i hasło"}), 400
+
+    users = db.get("users", {})
+    user_record = users.get(username)
+
+    if not user_record:
+        # Auto-register if user doesn't exist yet
+        users[username] = {
+            "username": username,
+            "password": password,
+            "created_at": time.time()
+        }
+        db["users"] = users
+        save_db(db)
+        ONLINE_USERS[username] = time.time()
+        return jsonify({"status": "success", "message": "Utworzono nowe konto i zalogowano!", "username": username})
+
+    if user_record.get("password") != password:
+        return jsonify({"status": "error", "message": "Niepoprawne hasło dla tego użytkownika!"}), 401
+
+    ONLINE_USERS[username] = time.time()
+    return jsonify({"status": "success", "message": "Zalogowano pomyślnie!", "username": username})
+
+# --- ONLINE PRESENCE ---
+@app.route('/api/heartbeat', methods=['POST'])
+def heartbeat():
+    data = request.json or {}
+    username = (data.get("username") or "").strip()
+    if username:
+        ONLINE_USERS[username] = time.time()
+    return jsonify({"status": "ok", "online_count": len(ONLINE_USERS)})
+
+@app.route('/api/online_users', methods=['GET'])
+def get_online_users():
+    current_time = time.time()
+    active_users = [user for user, last_seen in ONLINE_USERS.items() if current_time - last_seen < 90]
+    return jsonify(active_users)
+
+# --- IMAGE UPLOAD & SERVING ---
+@app.route('/images/<filename>', methods=['GET'])
+def serve_image(filename):
+    return send_from_directory(IMAGES_DIR, filename)
+
+@app.route('/api/upload', methods=['POST'])
+def upload_file():
+    if 'file' in request.files:
+        file = request.files['file']
+        if file.filename != '':
+            ext = os.path.splitext(file.filename)[1] or ".jpg"
+            filename = f"{uuid.uuid4().hex}{ext}"
+            filepath = os.path.join(IMAGES_DIR, filename)
+            file.save(filepath)
+            return jsonify({"status": "success", "url": f"/images/{filename}"})
+
+    data = request.json or {}
+    if "image_data" in data:
+        url = save_base64_image(data["image_data"])
+        if url:
+            return jsonify({"status": "success", "url": url})
+
+    return jsonify({"error": "Brak pliku"}), 400
+
+# --- POSTS / FEED ---
 @app.route('/api/posts', methods=['GET'])
 def get_posts():
     db = load_db()
-    return jsonify(db.get("posts", []))
+    posts = db.get("posts", [])
+    base_url = get_base_url()
+
+    # Format relative image paths to absolute URLs if needed
+    formatted_posts = []
+    for post in posts:
+        p = dict(post)
+        img = p.get("imagePath", "")
+        if img.startswith("/images/"):
+            p["imagePath"] = f"{base_url}{img}"
+        formatted_posts.append(p)
+
+    return jsonify(formatted_posts)
 
 @app.route('/api/posts', methods=['POST'])
 def add_post():
@@ -50,16 +203,29 @@ def add_post():
     data = request.json
     if data:
         posts = db.get("posts", [])
-        users = set(db.get("users", []))
+        author = data.get("author", "Trener")
+
+        # Save base64 image if present
+        img_path = data.get("imagePath", "")
+        if img_path.startswith("data:image"):
+            saved_url = save_base64_image(img_path)
+            if saved_url:
+                data["imagePath"] = saved_url
+
         posts.insert(0, data)
-        if 'author' in data:
-            users.add(data['author'])
+
+        # Update users list
+        users = db.get("users", {})
+        if author not in users:
+            users[author] = {"username": author, "password": "", "created_at": time.time()}
+            db["users"] = users
+
         db["posts"] = posts
-        db["users"] = list(users)
         save_db(db)
         return jsonify({"status": "success", "total": len(posts)})
     return jsonify({"error": "No JSON data provided"}), 400
 
+# --- TRADES ---
 @app.route('/api/trade', methods=['GET', 'POST', 'DELETE'])
 def handle_trade():
     db = load_db()
@@ -82,6 +248,115 @@ def handle_trade():
         save_db(db)
         return jsonify({"status": "cancelled"})
     return jsonify({"error": "Invalid request"}), 400
+
+# --- ONLINE PVP ARENA BATTLES ---
+@app.route('/api/arena/battles', methods=['GET'])
+def get_arena_battles():
+    return jsonify(list(ACTIVE_BATTLES.values()))
+
+@app.route('/api/arena/join', methods=['POST'])
+def join_arena():
+    data = request.json or {}
+    username = data.get("username", "Trener")
+    pokemon_name = data.get("pokemon_name", "Cwelomon")
+    hp = int(data.get("hp", 100))
+    attack = int(data.get("attack", 25))
+
+    # Search for an open battle room waiting for player 2
+    for b_id, battle in ACTIVE_BATTLES.items():
+        if battle.get("status") == "waiting" and battle.get("p1_name") != username:
+            battle["p2_name"] = username
+            battle["p2_pokemon"] = pokemon_name
+            battle["p2_hp"] = hp
+            battle["p2_max_hp"] = hp
+            battle["p2_attack"] = attack
+            battle["status"] = "in_progress"
+            battle["turn"] = battle["p1_name"]
+            battle["log"].append(f"Trener {username} dołączył do bitwy z {pokemon_name}!")
+            return jsonify({"status": "matched", "battle": battle})
+
+    # Create new battle room
+    battle_id = f"battle_{uuid.uuid4().hex[:8]}"
+    new_battle = {
+        "id": battle_id,
+        "status": "waiting",
+        "p1_name": username,
+        "p1_pokemon": pokemon_name,
+        "p1_hp": hp,
+        "p1_max_hp": hp,
+        "p1_attack": attack,
+        "p2_name": None,
+        "p2_pokemon": None,
+        "p2_hp": 0,
+        "p2_max_hp": 0,
+        "p2_attack": 0,
+        "turn": username,
+        "log": [f"Trener {username} stworzył pokój bitewny dla {pokemon_name}! Czekanie na przeciwnika..."]
+    }
+    ACTIVE_BATTLES[battle_id] = new_battle
+    return jsonify({"status": "created", "battle": new_battle})
+
+@app.route('/api/arena/action', methods=['POST'])
+def arena_action():
+    data = request.json or {}
+    battle_id = data.get("battle_id")
+    player = data.get("player")
+    action_type = data.get("action") # "attack", "special", "heal"
+
+    battle = ACTIVE_BATTLES.get(battle_id)
+    if not battle:
+        return jsonify({"error": "Bitwa nie istnieje"}), 404
+
+    if battle["status"] != "in_progress":
+        return jsonify({"error": "Bitwa nie jest aktywna", "battle": battle})
+
+    if battle["turn"] != player:
+        return jsonify({"error": "To nie twoja tura!", "battle": battle}), 400
+
+    is_p1 = (player == battle["p1_name"])
+    attacker_poke = battle["p1_pokemon"] if is_p1 else battle["p2_pokemon"]
+    defender_poke = battle["p2_pokemon"] if is_p1 else battle["p1_pokemon"]
+    defender_name = battle["p2_name"] if is_p1 else battle["p1_name"]
+    base_atk = battle["p1_attack"] if is_p1 else battle["p2_attack"]
+
+    if action_type == "attack":
+        damage = base_atk
+        if is_p1:
+            battle["p2_hp"] = max(0, battle["p2_hp"] - damage)
+        else:
+            battle["p1_hp"] = max(0, battle["p1_hp"] - damage)
+        battle["log"].append(f"{player} ({attacker_poke}) zadaje {damage} obrażeń {defender_name} ({defender_poke})!")
+
+    elif action_type == "special":
+        damage = int(base_atk * 1.5)
+        if is_p1:
+            battle["p2_hp"] = max(0, battle["p2_hp"] - damage)
+        else:
+            battle["p1_hp"] = max(0, battle["p1_hp"] - damage)
+        battle["log"].append(f"💥 {player} ({attacker_poke}) odpala SUPER ATAK za {damage} obrażeń!")
+
+    elif action_type == "heal":
+        heal_amt = 30
+        if is_p1:
+            battle["p1_hp"] = min(battle["p1_max_hp"], battle["p1_hp"] + heal_amt)
+        else:
+            battle["p2_hp"] = min(battle["p2_max_hp"], battle["p2_hp"] + heal_amt)
+        battle["log"].append(f"🧪 {player} leczy swojego {attacker_poke} o +{heal_amt} HP!")
+
+    # Check for winner
+    if battle["p1_hp"] <= 0:
+        battle["status"] = "finished"
+        battle["winner"] = battle["p2_name"]
+        battle["log"].append(f"🏆 Trener {battle['p2_name']} wygrywa bitwę!")
+    elif battle["p2_hp"] <= 0:
+        battle["status"] = "finished"
+        battle["winner"] = battle["p1_name"]
+        battle["log"].append(f"🏆 Trener {battle['p1_name']} wygrywa bitwę!")
+    else:
+        # Switch turn
+        battle["turn"] = defender_name
+
+    return jsonify({"status": "success", "battle": battle})
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
