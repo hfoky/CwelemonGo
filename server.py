@@ -258,6 +258,32 @@ def add_post():
         return jsonify({"status": "success", "total": len(posts)})
     return jsonify({"error": "No JSON data provided"}), 400
 
+@app.route('/api/posts/delete', methods=['POST'])
+def delete_post():
+    db = load_db()
+    data = request.json or {}
+    post_id = data.get("id")
+    timestamp = data.get("timestamp")
+    image_path = data.get("imagePath")
+
+    posts = db.get("posts", [])
+    new_posts = []
+    for p in posts:
+        match = False
+        if post_id is not None and p.get("id") == post_id:
+            match = True
+        elif timestamp is not None and p.get("timestamp") == timestamp:
+            match = True
+        elif image_path and image_path in p.get("imagePath", ""):
+            match = True
+
+        if not match:
+            new_posts.append(p)
+
+    db["posts"] = new_posts
+    save_db(db)
+    return jsonify({"status": "success", "remaining": len(new_posts)})
+
 # --- TRADES ---
 @app.route('/api/trade/create', methods=['POST'])
 def create_trade():
@@ -430,7 +456,7 @@ def arena_action():
         return jsonify({"error": "Bitwa nie jest aktywna", "battle": battle})
 
     if battle["turn"] != player:
-        return jsonify({"error": "To nie twoja tura!", "battle": battle}), 400
+        return jsonify({"error": "Error", "battle": battle}), 400
 
     is_p1 = (player == battle["p1_name"])
     attacker_poke = battle["p1_pokemon"] if is_p1 else battle["p2_pokemon"]
