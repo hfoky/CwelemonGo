@@ -10,8 +10,9 @@ app = Flask(__name__)
 CORS(app)
 app.config['MAX_CONTENT_LENGTH'] = 32 * 1024 * 1024
 
-DB_FILE = "cwelomongo_server_db.json"
-IMAGES_DIR = "server_images"
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_FILE = os.path.join(BASE_DIR, "cwelomongo_server_db.json")
+IMAGES_DIR = os.path.join(BASE_DIR, "server_images")
 
 if not os.path.exists(IMAGES_DIR):
     os.makedirs(IMAGES_DIR)
@@ -37,6 +38,10 @@ def load_db():
                     data["users"] = users_dict
                 elif not isinstance(data.get("users"), dict):
                     data["users"] = {}
+                if not isinstance(data.get("posts"), list):
+                    data["posts"] = []
+                if not isinstance(data.get("trades"), list):
+                    data["trades"] = []
                 return data
         except Exception as e:
             print(f"Error loading DB: {e}")
@@ -44,8 +49,10 @@ def load_db():
 
 def save_db(data):
     try:
-        with open(DB_FILE, 'w', encoding='utf-8') as f:
+        temp_file = DB_FILE + ".tmp"
+        with open(temp_file, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(temp_file, DB_FILE)
     except Exception as e:
         print(f"Error saving DB: {e}")
 
@@ -231,6 +238,8 @@ def get_posts():
             pass
         elif img.startswith("/"):
             p["imagePath"] = f"{base_url}{img}"
+        elif img.startswith("file://") or img.startswith("content://"):
+            pass
         formatted_posts.append(p)
 
     return jsonify(formatted_posts)
@@ -334,7 +343,7 @@ def accept_trade():
     db = load_db()
     data = request.json or {}
     trade_id = data.get("trade_id")
-    user = data.get("user")
+    user = request.args.get('user') or data.get("user")
 
     trades = db.get("trades", [])
     for t in trades:
