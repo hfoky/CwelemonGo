@@ -33,7 +33,7 @@ def load_db():
                         if isinstance(u, dict) and "username" in u:
                             users_dict[u["username"]] = u
                         elif isinstance(u, str):
-                            users_dict[u] = {"username": u, "password": ""}
+                            users_dict[u] = {"username": u, "password": "", "friends": []}
                     data["users"] = users_dict
                 elif not isinstance(data.get("users"), dict):
                     data["users"] = {}
@@ -82,7 +82,7 @@ def health():
         "posts_count": len(db.get("posts", []))
     })
 
-# --- USER AUTHENTICATION ---
+# --- USER AUTHENTICATION & FRIENDS ---
 @app.route('/api/register', methods=['POST'])
 def register():
     db = load_db()
@@ -100,6 +100,7 @@ def register():
     users[username] = {
         "username": username,
         "password": password,
+        "friends": [],
         "created_at": time.time()
     }
     db["users"] = users
@@ -124,6 +125,7 @@ def login():
         users[username] = {
             "username": username,
             "password": password,
+            "friends": [],
             "created_at": time.time()
         }
         db["users"] = users
@@ -136,6 +138,39 @@ def login():
 
     ONLINE_USERS[username] = time.time()
     return jsonify({"status": "success", "message": "Zalogowano pomyślnie!", "username": username})
+
+@app.route('/api/friends/add', methods=['POST'])
+def add_friend():
+    db = load_db()
+    data = request.json or {}
+    username = data.get("username")
+    friend = data.get("friend")
+
+    if not username or not friend:
+        return jsonify({"status": "error", "message": "Brak nazwy użytkownika"}), 400
+
+    users = db.get("users", {})
+    user_rec = users.get(username)
+    if not user_rec:
+        user_rec = {"username": username, "password": "", "friends": []}
+        users[username] = user_rec
+
+    friends_list = user_rec.get("friends", [])
+    if friend not in friends_list and friend != username:
+        friends_list.append(friend)
+        user_rec["friends"] = friends_list
+        db["users"] = users
+        save_db(db)
+
+    return jsonify({"status": "success", "message": f"Dodano @{friend} do znajomych!", "friends": friends_list})
+
+@app.route('/api/friends/list', methods=['GET'])
+def get_friends():
+    db = load_db()
+    username = request.args.get('username')
+    users = db.get("users", {})
+    user_rec = users.get(username, {})
+    return jsonify(user_rec.get("friends", []))
 
 # --- ONLINE PRESENCE ---
 @app.route('/api/heartbeat', methods=['POST'])
@@ -215,7 +250,7 @@ def add_post():
 
         users = db.get("users", {})
         if author not in users:
-            users[author] = {"username": author, "password": "", "created_at": time.time()}
+            users[author] = {"username": author, "password": "", "friends": [], "created_at": time.time()}
             db["users"] = users
 
         db["posts"] = posts
@@ -224,28 +259,62 @@ def add_post():
     return jsonify({"error": "No JSON data provided"}), 400
 
 # --- TRADES ---
-@app.route('/api/trade', methods=['GET', 'POST', 'DELETE'])
-def handle_trade():
+@app.route('/api/trade/create', methods=['POST'])
+def create_trade():
+    db = load_db()
+    data = request.json or {}
+    sender = data.get("sender")
+    target = data.get("target")
+    title = data.get("title", "Cwelomon")
+    image_url = data.get("image_url", "")
+    bottles_price = int(data.get("bottles_price", 50))
+
+    if not sender:
+        return jsonify({"status": "error", "message": "Brak nadawcy"}), 400
+
+    trade_id = f"trade_{uuid.uuid4().hex[:8]}"
+    new_trade = {
+        "id": trade_id,
+        "sender": sender,
+        "target": target, # username or "public"
+        "title": title,
+        "image_url": image_url,
+        "bottles_price": bottles_price,
+        "status": "pending",
+        "created_at": time.time()
+    }
+    trades = db.get("trades", [])
+    trades.insert(0, new_trade)
+    db["trades"] = trades
+    save_db(db)
+    return jsonify({"status": "success", "message": "Wysłano ofertę wymiany!", "trade": new_trade})
+
+@app.route('/api/trade/list', methods=['GET'])
+def get_trades():
     db = load_db()
     trades = db.get("trades", [])
-    if request.method == 'GET':
-        user = request.args.get('user')
-        if user:
-            return jsonify([t for t in trades if t.get('target') == user or t.get('sender') == user])
-        return jsonify(trades)
-    elif request.method == 'POST':
-        data = request.json
-        if data:
-            trades.append(data)
-            db["trades"] = trades
+    user = request.args.get('user')
+    if user:
+        filtered = [t for t in trades if t.get('target') == user or t.get('sender') == user or t.get('target') == 'public']
+        return jsonify(filtered)
+    return jsonify(trades)
+
+@app.route('/api/trade/accept', methods=['POST'])
+def accept_trade():
+    db = load_db()
+    data = request.json or {}
+    trade_id = data.get("trade_id")
+    user = data.get("user")
+
+    trades = db.get("trades", [])
+    for t in trades:
+        if t.get("id") == trade_id:
+            t["status"] = "accepted"
+            t["buyer"] = user
             save_db(db)
-            return jsonify({"status": "success"})
-    elif request.method == 'DELETE':
-        trade_id = request.args.get('id')
-        db["trades"] = [t for t in trades if t.get('id') != trade_id]
-        save_db(db)
-        return jsonify({"status": "cancelled"})
-    return jsonify({"error": "Invalid request"}), 400
+            return jsonify({"status": "success", "message": f"Wymiana zaakceptowana przez @{user}!"})
+
+    return jsonify({"status": "error", "message": "Nie znaleziono oferty"}), 404
 
 # --- ONLINE PVP ARENA BATTLES ---
 @app.route('/api/arena/battles', methods=['GET'])
@@ -260,22 +329,49 @@ def join_arena():
     hp = int(data.get("hp", 100))
     attack = int(data.get("attack", 25))
     image_url = data.get("image_url", "")
+    target_friend = data.get("target_friend") # Optional challenge target
+
+    # If challenging a specific friend
+    if target_friend:
+        battle_id = f"battle_{uuid.uuid4().hex[:8]}"
+        new_battle = {
+            "id": battle_id,
+            "status": "waiting",
+            "p1_name": username,
+            "p1_pokemon": pokemon_name,
+            "p1_image": image_url,
+            "p1_hp": hp,
+            "p1_max_hp": hp,
+            "p1_attack": attack,
+            "p2_name": target_friend,
+            "p2_pokemon": None,
+            "p2_image": None,
+            "p2_hp": 0,
+            "p2_max_hp": 0,
+            "p2_attack": 0,
+            "turn": username,
+            "log": [f"⚔️ Trener @{username} wyzwał znajomego @{target_friend} na bitwę z {pokemon_name}! Czekanie na @{target_friend}..."]
+        }
+        ACTIVE_BATTLES[battle_id] = new_battle
+        return jsonify({"status": "created", "battle": new_battle})
 
     # Search for an open battle room waiting for player 2
     for b_id, battle in ACTIVE_BATTLES.items():
-        if battle.get("status") == "waiting" and battle.get("p1_name") != username:
-            battle["p2_name"] = username
-            battle["p2_pokemon"] = pokemon_name
-            battle["p2_image"] = image_url
-            battle["p2_hp"] = hp
-            battle["p2_max_hp"] = hp
-            battle["p2_attack"] = attack
-            battle["status"] = "in_progress"
-            battle["turn"] = battle["p1_name"]
-            battle["log"].append(f"Trener {username} dołączył do bitwy z {pokemon_name}!")
-            return jsonify({"status": "matched", "battle": battle})
+        if battle.get("status") == "waiting":
+            # Check if this battle was meant for this user or open match
+            if battle.get("p2_name") == username or (battle.get("p2_name") is None and battle.get("p1_name") != username):
+                battle["p2_name"] = username
+                battle["p2_pokemon"] = pokemon_name
+                battle["p2_image"] = image_url
+                battle["p2_hp"] = hp
+                battle["p2_max_hp"] = hp
+                battle["p2_attack"] = attack
+                battle["status"] = "in_progress"
+                battle["turn"] = battle["p1_name"]
+                battle["log"].append(f"⚔️ Trener @{username} dołączył do bitwy z {pokemon_name}!")
+                return jsonify({"status": "matched", "battle": battle})
 
-    # Create new battle room
+    # Create new public battle room
     battle_id = f"battle_{uuid.uuid4().hex[:8]}"
     new_battle = {
         "id": battle_id,
@@ -293,7 +389,7 @@ def join_arena():
         "p2_max_hp": 0,
         "p2_attack": 0,
         "turn": username,
-        "log": [f"Trener {username} stworzył pokój bitewny dla {pokemon_name}! Czekanie na przeciwnika..."]
+        "log": [f"Trener @{username} stworzył pokój bitewny dla {pokemon_name}! Czekanie na przeciwnika..."]
     }
     ACTIVE_BATTLES[battle_id] = new_battle
     return jsonify({"status": "created", "battle": new_battle})
