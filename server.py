@@ -19,7 +19,7 @@ def load_db():
                 return json.load(f)
         except Exception:
             pass
-    return {"posts": [], "users": []}
+    return {"posts": [], "users": [], "trades": []}
 
 def save_db(data):
     try:
@@ -58,6 +58,29 @@ def add_post():
         save_db(db)
         return jsonify({"status": "success", "total": len(posts)})
     return jsonify({"error": "No JSON data provided"}), 400
+
+@app.route('/api/trade', methods=['GET', 'POST', 'DELETE'])
+def handle_trade():
+    db = load_db()
+    trades = db.get("trades", [])
+    if request.method == 'GET':
+        user = request.args.get('user')
+        if user:
+            return jsonify([t for t in trades if t.get('target') == user or t.get('sender') == user])
+        return jsonify(trades)
+    elif request.method == 'POST':
+        data = request.json
+        if data:
+            trades.append(data)
+            db["trades"] = trades
+            save_db(db)
+            return jsonify({"status": "success"})
+    elif request.method == 'DELETE':
+        trade_id = request.args.get('id')
+        db["trades"] = [t for t in trades if t.get('id') != trade_id]
+        save_db(db)
+        return jsonify({"status": "cancelled"})
+    return jsonify({"error": "Invalid request"}), 400
 
 if __name__ == '__main__':
     port = int(os.environ.get('PORT', 8080))
